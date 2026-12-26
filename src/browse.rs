@@ -724,7 +724,7 @@ impl Browser<'_> {
             }
             ["history"] => {
                 for path in self.state.history.iter().rev() {
-                    if let Some(id) = self.paths.iter().position(|p| p == path) {
+                    if let Ok(id) = self.paths.binary_search(path) {
                         say(&self.title(id, term_cols()));
                     }
                 }
