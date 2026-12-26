@@ -440,7 +440,7 @@ fn binary_target(path: &Path) -> Result<PathBuf, String> {
 /// 302, observed 2026-09-04), so there is no body to bound and no reading
 /// of one; and deliberately no `-f`, because the status has to stay
 /// READABLE — "403, rate limited" and "the network is down" are different
-/// answers, and the old API path told the owner the wrong one (#51).
+/// answers. The old API path confused those cases (#51).
 ///
 /// Every Err is a short sentence naming what was asked, what answered and
 /// the budget — and never echoes a byte of the answer.
@@ -659,18 +659,15 @@ pub fn cmd_version_plain() {
     print_facts();
 }
 
-/// `theme version` — the release ledger's other question, which is why it
-/// lives beside `update`: the owner wants it to answer "am I current?",
-/// and a deliberate question gets a LIVE answer (issue #42 — a day-old
-/// stamp once said "latest" a minute after the next release). The shared
-/// cache is only WRITTEN here, never trusted.
+/// `theme version` checks the latest release when update checks are enabled.
+/// The check can refresh the shared cache but never relies on it to decide
+/// whether the installed version is current. A cached result once reported
+/// "latest" just after a new release became available (#42).
 ///
-/// It STREAMS: the three lines `-V` would print are WRITTEN first, so the
-/// facts never wait on the network, and exactly one closing line follows
-/// when the ask resolves — including when it fails, which says so rather
-/// than leaving the reader to guess. The kill switch removes that line
-/// entirely. The latest is reconstructed from its parsed triple, never
-/// echoed from the answer.
+/// The three lines from `-V` print before any network request. The last
+/// line reports the result or the reason the check failed. Disabling
+/// update checks omits that line. The release number comes from the
+/// parsed version triple, never the raw response.
 pub fn cmd_version(cfg: &Config) {
     print_facts();
     if let Ok(running) = std::env::current_exe().and_then(std::fs::canonicalize) {
@@ -1501,8 +1498,7 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *theme-x86_64-u
         assert!(hop_host_ok(&asset_url("v0.3.5", "SHA256SUMS")));
     }
 
-    /// The failure the owner actually hit, named instead of guessed (#51):
-    /// a throttled answer says so, and says when it lifts.
+    /// Report the rate limit and, when available, the retry time (#51).
     #[test]
     fn a_throttled_answer_names_its_limit() {
         assert_eq!(
