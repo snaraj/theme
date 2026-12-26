@@ -312,9 +312,12 @@ pub fn backfill_schemes<'a, I: IntoIterator<Item = &'a PathBuf>>(
         "deriving {} missing colorscheme(s)…",
         missing.len()
     ));
+    let palettes = crate::pool::map(&missing, |path| {
+        pigment::cached_derive(path, &derive_options(), &schemes_dir(cfg)).ok()
+    });
     let mut derived = 0;
-    for path in &missing {
-        if let Ok(palette) = pigment::cached_derive(path, &derive_options(), &schemes_dir(cfg)) {
+    for (path, palette) in missing.iter().zip(palettes) {
+        if let Some(palette) = palette {
             schemes.insert(
                 (*path).clone(),
                 palette

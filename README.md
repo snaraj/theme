@@ -231,7 +231,9 @@ returns an error so a wallpaper change cannot silently claim successful recolori
 Search facts are cached by configured roots, timezone files, image identity,
 and palette. Changed images or timezone files refresh automatically. Opening
 an unfiltered browser does not prepare the entire metadata index. The first index pass still
-reads images and metadata; warm searches reuse those records. The metadata
+reads images and metadata; warm searches reuse those records. Missing palettes
+are prepared several images at a time, up to one per core, with a limit on the
+memory they use together, so very large images take turns. The metadata
 index is capped at 16 MiB and retains a useful subset for larger libraries.
 On macOS, missing source metadata is queried in bounded batches; incomplete
 answers fall back to individual lookups. Warm index entries skip those queries.

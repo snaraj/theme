@@ -365,24 +365,31 @@ impl Browser<'_> {
         Some(picture)
     }
 
-    fn measure(&mut self, id: usize) {
-        let identity = identity(&self.paths[id]);
-        if identity.is_none() {
-            self.measured
-                .insert(id, Err("image is no longer a regular library file".into()));
-            return;
-        }
-        let settings_match = self.measured.get(&id).is_some_and(|p| {
-            p.as_ref().is_ok_and(|p| {
-                presentation::opacity(self.cfg).is_ok_and(|opacity| opacity == p.opacity)
-            })
-        });
-        if identity.as_ref() != self.identities.get(&id) || !settings_match {
-            self.measured
-                .insert(id, presentation::cached_preview(self.cfg, &self.paths[id]));
-            if let Some(identity) = identity {
-                self.identities.insert(id, identity);
+    fn measure(&mut self, ids: &[usize]) {
+        let opacity = presentation::opacity(self.cfg);
+        let mut stale = Vec::new();
+        for &id in ids {
+            let Some(identity) = identity(&self.paths[id]) else {
+                self.measured
+                    .insert(id, Err("image is no longer a regular library file".into()));
+                continue;
+            };
+            let settings_match = self
+                .measured
+                .get(&id)
+                .is_some_and(|p| p.as_ref().is_ok_and(|p| opacity == Ok(p.opacity)));
+            if self.identities.get(&id) != Some(&identity) || !settings_match {
+                stale.push((id, identity));
             }
+        }
+        let paths: Vec<_> = stale
+            .iter()
+            .map(|(id, _)| self.paths[*id].as_path())
+            .collect();
+        let previews = presentation::cached_previews(self.cfg, &paths);
+        for ((id, identity), preview) in stale.into_iter().zip(previews) {
+            self.measured.insert(id, preview);
+            self.identities.insert(id, identity);
         }
     }
 
@@ -402,9 +409,7 @@ impl Browser<'_> {
                 "checking sampled image/palette filters for {} candidates",
                 ids.len()
             ));
-            for id in &ids {
-                self.measure(*id);
-            }
+            self.measure(&ids);
             ids.retain(|id| {
                 self.measured
                     .get(id)
@@ -497,7 +502,7 @@ impl Browser<'_> {
         for row in ids.chunks(cards) {
             let mut pictures = Vec::new();
             for id in row {
-                self.measure(*id);
+                self.measure(&[*id]);
                 let preview = self.picture(*id, width, 7);
                 if let Some(p) = &preview {
                     print!("{}", p.apc);
@@ -561,7 +566,7 @@ impl Browser<'_> {
         self.page = self.queue.cursor.unwrap_or(0) / self.options.page_size;
         self.state.visit(&self.paths[id]);
         self.save();
-        self.measure(id);
+        self.measure(&[id]);
         let cols = term_cols().max(1);
         println!();
         if self.graphics
@@ -630,9 +635,7 @@ impl Browser<'_> {
             "measuring {} candidates for {mode}",
             self.queue.ids.len()
         ));
-        for id in self.queue.ids.clone() {
-            self.measure(id);
-        }
+        self.measure(&self.queue.ids.clone());
         let reference = selected
             .and_then(|id| self.measured.get(&id))
             .and_then(|p| p.as_ref().ok());

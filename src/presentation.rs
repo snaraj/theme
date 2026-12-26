@@ -228,6 +228,26 @@ pub fn preview(cfg: &Config, path: &Path) -> Result<PreparedPalette, String> {
     from_palette(cfg, palette)
 }
 
+/// Previews for many images, in order. Saved palettes are read here; only the
+/// images without one are decoded, several at a time.
+pub fn cached_previews(cfg: &Config, paths: &[&Path]) -> Vec<Result<PreparedPalette, String>> {
+    let mut found: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            pigment::read_cached(path, &derive_options(), &schemes_dir(cfg))
+                .ok()?
+                .map(|palette| from_palette(cfg, palette))
+        })
+        .collect();
+    let missing: Vec<_> = (0..paths.len()).filter(|i| found[*i].is_none()).collect();
+    let images: Vec<_> = missing.iter().map(|i| paths[*i]).collect();
+    let derived = crate::pool::map(&images, |path| cached_preview(cfg, path));
+    for (i, preview) in missing.into_iter().zip(derived) {
+        found[i] = Some(preview);
+    }
+    found.into_iter().flatten().collect()
+}
+
 /// Reuse measured profiles across browser sessions. A dry run never writes;
 /// inability to save a cache does not prevent a read-only preview.
 pub fn cached_preview(cfg: &Config, path: &Path) -> Result<PreparedPalette, String> {
@@ -290,6 +310,39 @@ mod tests {
             no_apply: true,
             term: Default::default(),
         }
+    }
+
+    #[test]
+    fn many_previews_equal_single_ones_and_a_dry_run_writes_nothing() {
+        let mut cfg = config("many");
+        let mut paths = Vec::new();
+        for i in 0..12u8 {
+            let path = cfg.kitty_dir.join(format!("{i}.png"));
+            image::RgbImage::from_fn(40, 30, |x, y| {
+                image::Rgb([x as u8 * 6, y as u8 * 8, i * 20])
+            })
+            .save(&path)
+            .unwrap();
+            paths.push(path);
+        }
+        fs::write(&paths[3], b"not a picture").unwrap();
+        fs::remove_file(&paths[7]).unwrap();
+        let paths: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
+        let parts = |p: Result<PreparedPalette, String>| p.map(|p| (p.palette, p.profile));
+        let single: Vec<_> = paths.iter().map(|p| parts(preview(&cfg, p))).collect();
+        let same = |many: Vec<_>| {
+            assert_eq!(many.into_iter().map(parts).collect::<Vec<_>>(), single);
+        };
+        same(cached_previews(&cfg, &paths));
+        assert!(!schemes_dir(&cfg).exists());
+        cfg.no_apply = false;
+        // Two saved palettes among the missing ones must keep their places.
+        cached_preview(&cfg, paths[5]).unwrap();
+        cached_preview(&cfg, paths[11]).unwrap();
+        same(cached_previews(&cfg, &paths));
+        assert_eq!(fs::read_dir(schemes_dir(&cfg)).unwrap().count(), 10);
+        same(cached_previews(&cfg, &paths));
+        fs::remove_dir_all(&cfg.kitty_dir).unwrap();
     }
 
     #[test]

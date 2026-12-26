@@ -52,6 +52,7 @@ mod json;
 mod library;
 mod main_flags;
 mod net;
+mod pool;
 mod presentation;
 mod report;
 mod save;
