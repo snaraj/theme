@@ -157,6 +157,8 @@ def pty_navigation(binary, env):
         term.leave(b"quit\n")
         text = term.screen()
         flat = " ".join(text.split())
+        require("history 1 * blue calm 01.png 2 blue calm 02.png 1 * blue calm 01.png" in flat,
+                "history lost a repeat visit, favorite marker or stable ID")
         # Browser navigation and swatches must fit. The existing shared dry-run
         # apply announcement prints a full path and is outside browser layout.
         preview = text.split("[no-apply]", 1)[0]
