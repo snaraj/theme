@@ -233,8 +233,8 @@ and palette. Changed images or timezone files refresh automatically. Opening
 an unfiltered browser does not prepare the entire metadata index. The first index pass still
 reads images and metadata; warm searches reuse those records. The metadata
 index is capped at 16 MiB and retains a useful subset for larger libraries.
-On macOS, missing source metadata is queried in bounded batches; incomplete
-answers fall back to individual lookups. Warm index entries skip those queries.
+On macOS, a missing source is read from the download attribute stored on the
+image itself, so folders Spotlight does not index show their sources too.
 `theme index` reports inspected images, available palettes, and persisted
 metadata separately. Favorites, query, and history stay local in the cache.
 

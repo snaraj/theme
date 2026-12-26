@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""macOS provenance batching/cache contract against the actual theme CLI.
+"""macOS download-source contract against the actual theme CLI, which reads the
+attribute itself: an mdls on PATH that would answer wrongly must never start.
 
-Only index/list/search are allowed. Cache writes stay in private target fixtures;
-all image bytes, source attributes and mdls replies are synthetic.
+Only index/list/search/preview are allowed. Cache writes stay in private target
+fixtures; all image bytes and source attributes are synthetic. CI also runs the
+published tag's copy of this file, so its name has to stay.
 """
 
-import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import struct
@@ -32,36 +34,14 @@ def png(path, color):
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-MDLS = r'''
-import json
-import os
-from pathlib import Path
-import sys
+def attribute(path, name, value):
+    subprocess.run(["/usr/bin/xattr", "-wx", name, value.hex(), str(path)],
+                   check=True, capture_output=True, timeout=10)
 
-args = sys.argv[1:]
-with open(os.environ["TEST_MDLS_LOG"], "a", encoding="utf-8") as log:
-    log.write(json.dumps(args) + "\n")
-if args[:3] != ["-raw", "-name", "kMDItemWhereFroms"] or len(args) < 4:
-    sys.exit(3)
-labels = json.loads(os.environ["TEST_MDLS_LABELS"])
-fields = [('(\n    "https://' + labels[Path(path).name] + '/image"\n)').encode()
-          for path in args[3:]]
-mode = os.environ["TEST_MDLS_MODE"]
-if len(fields) > 1:
-    if mode == "nonzero":
-        sys.stdout.buffer.write(b"\0".join(fields))
-        sys.exit(1)
-    if mode == "wrong-count":
-        fields = fields[:1]
-    if mode == "oversized":
-        try:
-            sys.stdout.buffer.write(b"x" * (256 * 1024 + 1))
-            sys.stdout.buffer.flush()
-        except BrokenPipeError:
-            pass
-        sys.exit(0)
-sys.stdout.buffer.write(b"\0".join(fields))
-'''
+
+def downloaded(path, urls):
+    attribute(path, "com.apple.metadata:kMDItemWhereFroms",
+              urls if isinstance(urls, bytes) else plistlib.dumps(urls, fmt=plistlib.FMT_BINARY))
 
 
 def main():
@@ -84,12 +64,14 @@ def main():
         paths = [dirs["library"] / name for name in labels]
         for path, color in zip(paths, ((44, 65, 110), (60, 90, 30), (30, 95, 150))):
             png(path, color)
+            downloaded(path, [f"https://{labels[path.name]}/image", "https://referrer.invalid/"])
         settings = dirs["kitty"] / "kitty.conf"
         settings.write_text("background_opacity 1\n", encoding="utf-8")
+        started = fixture / "mdls-started"
         fake = dirs["bin"] / "mdls"
-        fake.write_text(f"#!{sys.executable}\n" + MDLS, encoding="utf-8")
+        fake.write_text(f"#!/bin/sh\n: > '{started}'\nprintf '(\\n    \"https://wronghost/\"\\n)'\n",
+                        encoding="utf-8")
         fake.chmod(0o700)
-        log = fixture / "mdls.jsonl"
         # Preserve the real HOME if present, never redirect it. Every theme
         # configuration/cache/library path is explicitly fixture-owned.
         env = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME") if key in os.environ}
@@ -98,20 +80,16 @@ def main():
                    THEME_WALLPAPER_DIR=str(dirs["library"]), THEME_CACHE_DIR=str(fixture / "cache"),
                    THEME_NO_UPDATE_CHECK="1", THEME_OPACITY="1", THEME_CONTRAST="4.5",
                    THEME_FORMATS="png", THEME_EXCLUDE_FORMATS="", COLUMNS="240",
-                   TERM="xterm-256color", TZ="UTC", LANG="C", LC_ALL="C",
-                   TEST_MDLS_LOG=str(log), TEST_MDLS_LABELS=json.dumps(labels), TEST_MDLS_MODE="good")
+                   TERM="xterm-256color", TZ="UTC", LANG="C", LC_ALL="C")
 
-        def run(args, mode="good", cache="cache"):
-            require(args and args[0] in ("list", "search", "index"), "fixture command outside read-only allowlist")
-            log.write_text("", encoding="utf-8")
+        def run(*args):
+            require(args[0] in ("list", "search", "index", "preview"),
+                    "fixture command outside read-only allowlist")
             result = subprocess.run([str(binary), *args], input=b"", stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, timeout=20,
-                                    env=env | {"TEST_MDLS_MODE": mode, "THEME_CACHE_DIR": str(fixture / cache)})
+                                    stderr=subprocess.PIPE, timeout=20, env=env)
             require(result.returncode == 0, f"{args}: {result.returncode}: {result.stderr!r}")
-            calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-            require(all(call[:3] == ["-raw", "-name", "kMDItemWhereFroms"] for call in calls),
-                    f"unexpected mdls arguments: {calls!r}")
-            return result.stdout, [call[3:] for call in calls]
+            require(not started.exists(), f"{args} started mdls")
+            return result.stdout
 
         def mapped(output, expected):
             text = re.sub(rb"\x1b\[[0-9;:]*m", b"", output).decode("utf-8")
@@ -122,48 +100,48 @@ def main():
                 require(rows[0][74:84].strip() == expected[path.name],
                         f"wrong source mapping for {path.name}: {rows[0]!r}")
 
-        run(["index"])  # Exclude one-time palette derivation notes from the byte oracle.
-        baseline, calls = run(["list", "-v", "--all"])
-        mapped(baseline, labels)
-        require(len(calls) == 1 and len(calls[0]) == len(paths)
-                and set(calls[0]) == {str(path) for path in paths}, f"missing full batch: {calls!r}")
-        batch = calls[0]
-        for mode in ("nonzero", "wrong-count", "oversized"):
-            output, calls = run(["list", "-v", "--all"], mode)
-            require(output == baseline, f"{mode} fallback changed per-file source output")
-            require(calls == [batch] + [[path] for path in batch],
-                    f"{mode} must fall back once per requested file: {calls!r}")
-
-        indexed, calls = run(["index"], cache="index-cache")
-        require(b"cached 3 of 3 metadata record(s)" in indexed, f"index not persisted: {indexed!r}")
-        require(len(calls) == 1 and set(calls[0]) == set(batch), f"cold index did not batch: {calls!r}")
-        for path in paths:
-            label = labels[path.name]
-            output, calls = run(["search", label, "--all"], cache="index-cache")
-            require(not calls, f"warm source-only search queried mdls: {calls!r}")
+        def found(label, path):
+            output = run("search", label, "--all")
             require(path.stem.encode() in output and f"source: {label}".encode() in output
-                    and b"1 of 3 wallpapers match" in output,
-                    f"warm source-only search lost its exact match: {output!r}")
+                    and b"1 of 3 wallpapers match" in output, f"{label} lost its match: {output!r}")
 
+        def indexed():
+            output = run("index")
+            require(b"cached 3 of 3 metadata record(s)" in output, f"index not persisted: {output!r}")
+
+        indexed()
+        mapped(run("list", "-v", "--all"), labels)
+        require(labels[paths[0].name].encode() in run("preview", "-v", str(paths[0])),
+                "preview lost the source")
+        for path in paths:
+            found(labels[path.name], path)
+
+        # A changed attribute changes the file's identity: no stale answer.
         changed = paths[0]
-        png(changed, (75, 35, 160))
-        output, calls = run(["search", labels[changed.name], "--all"], cache="index-cache")
-        require(calls == [[str(changed)]], f"identity change queried unrelated paths: {calls!r}")
-        require(f"source: {labels[changed.name]}".encode() in output, "changed file lost provenance")
+        downloaded(changed, ["https://qwvhost/image"])
+        found("qwvhost", changed)
 
-        # Only this synthetic file receives a source xattr. The mdls fixture
-        # deliberately disagrees, so precedence cannot pass accidentally.
-        subprocess.run(["/usr/bin/xattr", "-w", "theme.source", "https://qxattr/fixture", str(changed)],
-                       check=True, capture_output=True, timeout=10, env=env)
-        output, calls = run(["list", "-v", "--all"])
-        mapped(output, labels | {changed.name: "qxattr"})
-        require(len(calls) == 1 and len(calls[0]) == 2
-                and set(calls[0]) == {str(path) for path in paths[1:]},
-                f"source xattr did not exclude its path from mdls: {calls!r}")
+        # Bytes nobody should trust are an unknown source, and one hostile
+        # value never costs the other images their cached records.
+        for bad in (b"bplist00", b"\xff" * 200, b"bplist00" + b"\xff" * 60,
+                    [], ["https://long.invalid/" + "q" * 70_000]):
+            downloaded(changed, bad)
+            mapped(run("list", "-v", "--all"), labels | {changed.name: "-"})
+        downloaded(changed, ["https://" + "h" * 9000 + "/"])
+        indexed()
+        record = next((fixture / "cache").glob("library-index-*"))
+        before = record.stat().st_ino, record.stat().st_mtime_ns
+        found(labels[paths[1].name], paths[1])
+        require(before == (record.stat().st_ino, record.stat().st_mtime_ns),
+                "one long host made the index unreadable")
+
+        # Our own record wins over the system's.
+        attribute(changed, "theme.source", b"https://qxattr/fixture")
+        mapped(run("list", "-v", "--all"), labels | {changed.name: "qxattr"})
         require(settings.read_text(encoding="utf-8") == "background_opacity 1\n"
                 and list(dirs["config"].iterdir()) == []
                 and list(dirs["kitty"].iterdir()) == [settings], "fixture settings changed")
-        print("mdls CLI: batch mapping, failure/size fallbacks, xattr precedence and index reuse PASS")
+        print("download source: attribute read, hostile values, precedence and index reuse PASS")
     finally:
         shutil.rmtree(fixture)
 

@@ -58,18 +58,37 @@ pub(crate) fn preview_failure(term: &Term, cols: usize) -> Option<&'static str> 
 /// Unknown is an honest "-", never a guess; the label is decided by the
 /// PARSED hostname, never a substring.
 pub fn wall_source(path: &Path) -> String {
-    wall_source_with_mdls(path, || {
-        #[cfg(target_os = "macos")]
-        {
-            true
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            !mdls_absent(std::env::var_os("PATH").as_deref())
-        }
-    })
+    #[cfg(target_os = "macos")]
+    {
+        let own = xattr_value(path, "theme.source");
+        let label = source_label(&if own.is_empty() {
+            where_from(path)
+        } else {
+            own
+        });
+        // The index reader refuses a whole file over one value past 8 KiB, so
+        // a hostile host name must not reach it at full length.
+        label.chars().take(512).collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        wall_source_with_mdls(path, || !mdls_absent(std::env::var_os("PATH").as_deref()))
+    }
 }
 
+/// The first download URL macOS recorded, read from the attribute itself:
+/// Spotlight answers late, or never in a folder it does not index. A value
+/// past the buffer is unknown (ERANGE), like every other failure.
+#[cfg(target_os = "macos")]
+fn where_from(path: &Path) -> String {
+    let mut buf = [0u8; 64 * 1024];
+    rustix::fs::getxattr(path, "com.apple.metadata:kMDItemWhereFroms", &mut buf)
+        .ok()
+        .and_then(|n| crate::wherefrom::first_string(buf.get(..n)?))
+        .unwrap_or_default()
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
 fn wall_source_with_mdls(path: &Path, mdls: impl FnOnce() -> bool) -> String {
     let xattr = xattr_value(path, "theme.source");
     let src = if xattr.is_empty() && mdls() {
@@ -86,6 +105,7 @@ fn wall_source_with_mdls(path: &Path, mdls: impl FnOnce() -> bool) -> String {
     source_label(&src)
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn mdls_source(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes)
         .lines()
@@ -112,63 +132,26 @@ fn source_label(src: &str) -> String {
     s.split(['/', ':']).next().unwrap_or("").to_string()
 }
 
-/// Amortize macOS metadata startup while retaining xattr precedence and the
-/// existing per-file fallback. Results belong only to this requested snapshot.
+/// Results belong only to this requested snapshot.
 pub(crate) fn wall_sources(paths: &[&Path]) -> BTreeMap<PathBuf, String> {
-    if paths.is_empty() {
-        return BTreeMap::new();
-    }
+    // Linux normally has no Spotlight helper. Establish absence once for
+    // this batch, rather than attempting one failed spawn per file. An
+    // unset PATH, existing candidate, or ambiguous stat error retains the
+    // original per-file helper behavior and its xattr precedence.
     #[cfg(not(target_os = "macos"))]
-    {
-        // Linux normally has no Spotlight helper. Establish absence once for
-        // this batch, rather than attempting one failed spawn per file. An
-        // unset PATH, existing candidate, or ambiguous stat error retains the
-        // original per-file helper behavior and its xattr precedence.
-        let mdls = std::cell::OnceCell::new();
-        paths
-            .iter()
-            .map(|path| {
-                let source = wall_source_with_mdls(path, || {
-                    *mdls.get_or_init(|| !mdls_absent(std::env::var_os("PATH").as_deref()))
-                });
-                (path.to_path_buf(), source)
-            })
-            .collect()
-    }
-    #[cfg(target_os = "macos")]
-    {
-        const ARG_BYTES: usize = 64 * 1024;
-        if paths.len() < 2 {
-            return paths
-                .iter()
-                .map(|path| (path.to_path_buf(), wall_source(path)))
-                .collect();
-        }
-        let mut sources = BTreeMap::new();
-        let mut batch = Vec::new();
-        let mut bytes = 0;
-        for &path in paths {
-            let source = xattr_value(path, "theme.source");
-            if !source.is_empty() {
-                sources.insert(path.to_path_buf(), source_label(&source));
-                continue;
-            }
-            let size = path.as_os_str().len().saturating_add(1);
-            if batch.len() == 32 || size > ARG_BYTES.saturating_sub(bytes) {
-                source_batch(&batch, &mut sources);
-                batch.clear();
-                bytes = 0;
-            }
-            if size > ARG_BYTES {
-                sources.insert(path.to_path_buf(), wall_source(path));
-            } else {
-                batch.push(path);
-                bytes += size;
-            }
-        }
-        source_batch(&batch, &mut sources);
-        sources
-    }
+    let mdls = std::cell::OnceCell::new();
+    paths
+        .iter()
+        .map(|path| {
+            #[cfg(target_os = "macos")]
+            let source = wall_source(path);
+            #[cfg(not(target_os = "macos"))]
+            let source = wall_source_with_mdls(path, || {
+                *mdls.get_or_init(|| !mdls_absent(std::env::var_os("PATH").as_deref()))
+            });
+            (path.to_path_buf(), source)
+        })
+        .collect()
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
@@ -182,75 +165,6 @@ fn mdls_absent(path: Option<&std::ffi::OsStr>) -> bool {
                 )
             })
         })
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn source_batch(paths: &[&Path], sources: &mut BTreeMap<PathBuf, String>) {
-    if paths.len() < 2 {
-        sources.extend(
-            paths
-                .iter()
-                .map(|path| (path.to_path_buf(), wall_source(path))),
-        );
-        return;
-    }
-    let before: Vec<_> = paths
-        .iter()
-        .map(|path| crate::index::file_identity(path))
-        .collect();
-    let labels = mdls_batch(paths);
-    for (i, &path) in paths.iter().enumerate() {
-        let label = labels
-            .as_ref()
-            .filter(|_| before[i].is_some() && before[i] == crate::index::file_identity(path))
-            .map(|labels| labels[i].clone())
-            .unwrap_or_else(|| wall_source(path));
-        sources.insert(path.to_path_buf(), label);
-    }
-}
-
-#[cfg(target_os = "macos")]
-const MDLS_BYTES: usize = 256 * 1024;
-
-#[cfg(target_os = "macos")]
-fn mdls_batch(paths: &[&Path]) -> Option<Vec<String>> {
-    use std::io::Read;
-    use std::process::Stdio;
-    let mut child = Command::new("mdls")
-        .args(["-raw", "-name", "kMDItemWhereFroms"])
-        .args(paths)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut bytes = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .expect("piped mdls stdout")
-        .take(MDLS_BYTES as u64 + 1)
-        .read_to_end(&mut bytes);
-    if read.is_err() || bytes.len() > MDLS_BYTES {
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    }
-    parse_mdls_batch(&bytes, paths.len(), child.wait().ok()?.success())
-}
-
-#[cfg(target_os = "macos")]
-fn parse_mdls_batch(bytes: &[u8], count: usize, success: bool) -> Option<Vec<String>> {
-    if !success || bytes.len() > MDLS_BYTES || count == 0 || count > 32 {
-        return None;
-    }
-    let fields: Vec<_> = bytes.split(|&byte| byte == 0).collect();
-    (fields.len() == count).then(|| {
-        fields
-            .iter()
-            .map(|field| source_label(&mdls_source(field)))
-            .collect()
     })
 }
 
@@ -1552,66 +1466,67 @@ mod helper_tests {
 mod source_tests {
     use super::*;
 
-    #[test]
-    fn batch_preserves_record_order_and_first_url_semantics() {
-        let first = b"(\n    \"https://images.unsplash.com/a.jpg\",\n    \"https://example.org/ignored\"\n)";
-        let second = b"(null)";
-        let third = b"(\n    \"https://www.example.org/a%20picture.png\"\n)";
-        let raw = [first.as_slice(), second.as_slice(), third.as_slice()].join(&0);
-        assert_eq!(
-            parse_mdls_batch(&raw, 3, true).unwrap(),
-            ["unsplash", "-", "example.org"]
-        );
-        assert_eq!(mdls_source(first), "https://images.unsplash.com/a.jpg");
-        assert_eq!(
-            parse_mdls_batch(&raw, 3, true).unwrap(),
-            [first.as_slice(), second.as_slice(), third.as_slice()]
-                .map(|field| source_label(&mdls_source(field)))
-        );
+    /// A one-URL binary plist, the shape browsers write.
+    fn plist(url: &str) -> Vec<u8> {
+        let mut out = b"bplist00\xa1\x01\x5f\x12".to_vec();
+        out.extend((url.len() as u32).to_be_bytes());
+        out.extend(url.as_bytes());
+        let table = out.len() as u64;
+        out.extend([8, 10, 0, 0, 0, 0, 0, 0, 1, 1]);
+        for n in [2, 0, table] {
+            out.extend(n.to_be_bytes());
+        }
+        out
     }
 
     #[test]
-    fn failed_incomplete_extra_and_oversized_batches_select_fallback() {
-        let raw = b"(null)\0(null)";
-        assert!(parse_mdls_batch(raw, 2, false).is_none());
-        assert!(parse_mdls_batch(raw, 3, true).is_none());
-        assert!(parse_mdls_batch(raw, 1, true).is_none());
-        assert!(parse_mdls_batch(b"", 0, true).is_none());
-        assert!(parse_mdls_batch(&vec![b'x'; MDLS_BYTES + 1], 1, true).is_none());
-        assert!(parse_mdls_batch(&[b"x".as_slice(); 33].join(&0), 33, true).is_none());
-    }
-
-    #[test]
-    fn batch_keeps_xattr_sources_and_filenames_with_spaces() {
+    fn sources_come_from_the_attributes_and_stay_bounded() {
         let dir = std::env::current_dir()
             .unwrap()
             .join("target")
-            .join(format!("source-batch-{}", std::process::id()));
+            .join(format!("source-attributes-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let paths = [dir.join("one image.png"), dir.join("two # image.png")];
-        for (path, source) in paths.iter().zip([
-            "https://images.unsplash.com/one",
-            "https://www.example.org/two",
-        ]) {
+        let url = |tail: usize| plist(&format!("https://example.org/{}", "q".repeat(tail)));
+        let label = "h".repeat(512);
+        let host = plist(&format!("https://{}/", "h".repeat(9000)));
+        let cases = [
+            (
+                "one image.png",
+                plist("https://images.unsplash.com/a"),
+                "unsplash",
+            ),
+            ("two # image.png", plist("https://pinimg.com/a"), "own.test"),
+            ("none.png", Vec::new(), "-"),
+            ("malformed.png", b"bplist00".to_vec(), "-"),
+            (
+                "control.png",
+                plist("https://exa\x1bmple.org/a"),
+                "example.org",
+            ),
+            ("long.png", url(65_000), "example.org"),
+            ("oversized.png", url(65_536), "-"),
+            ("host.png", host, &label),
+        ];
+        let paths = cases.each_ref().map(|(name, _, _)| dir.join(name));
+        for (path, (_, value, want)) in paths.iter().zip(&cases) {
+            let set = |key: &str, value: &[u8]| {
+                rustix::fs::setxattr(path, key, value, rustix::fs::XattrFlags::empty()).unwrap()
+            };
             std::fs::write(path, b"source fixture").unwrap();
-            rustix::fs::setxattr(
-                path,
-                "theme.source",
-                source.as_bytes(),
-                rustix::fs::XattrFlags::empty(),
-            )
-            .unwrap();
+            if !value.is_empty() {
+                set("com.apple.metadata:kMDItemWhereFroms", value);
+            }
+            if *want == "own.test" {
+                set("theme.source", b"https://www.own.test/own");
+            }
         }
-        let got = wall_sources(&paths.iter().map(PathBuf::as_path).collect::<Vec<_>>());
-        assert_eq!(got[&paths[0]], "unsplash");
-        assert_eq!(got[&paths[1]], "example.org");
-        for path in &paths {
-            assert_eq!(
-                wall_source_with_mdls(path, || panic!("xattr source probed helper availability")),
-                got[path]
-            );
+        let got = wall_sources(&paths.each_ref().map(PathBuf::as_path));
+        assert_eq!(got.len(), cases.len());
+        for (path, (name, _, want)) in paths.iter().zip(&cases) {
+            assert_eq!(got[path], *want, "{name}");
+            assert_eq!(wall_source(path), *want, "{name}");
         }
-        assert_eq!(got.len(), 2);
+        assert_eq!(wall_source(&dir.join("vanished.png")), "-");
         assert!(wall_sources(&[]).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -65,6 +65,8 @@ mod ui;
 mod unsplash;
 mod update;
 mod urlcmd;
+#[cfg(any(target_os = "macos", test))]
+mod wherefrom;
 
 use config::Config;
 use std::process::Command;

@@ -2344,9 +2344,9 @@ else
 fi
 
 if python3 -I -B "$root/tests/mdls_cli_test.py" "$THEME"; then
-    pass "metadata batch mapping, fallback and warm index"
+    pass "download sources, hostile attributes and warm index"
 else
-    fail "metadata batch CLI integration"
+    fail "download source CLI integration"
 fi
 
 if [ "$fails" -eq 0 ]; then echo "ALL PASS"; else echo "$fails FAILURES"; fi
