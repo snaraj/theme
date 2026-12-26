@@ -8,7 +8,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 type Facts = Vec<(String, String)>;
-const NAME: &str = "library-index-v1";
+// v1 could hold a source Spotlight had not answered yet, cached as unknown.
+const NAME: &str = "library-index-v2";
 const MAX: usize = 16 * 1024 * 1024;
 pub struct Index {
     entries: BTreeMap<String, Facts>,
