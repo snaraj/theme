@@ -268,8 +268,8 @@ impl Palette {
     /// — and return the proof-of-floor wrapper the emitters require.
     pub fn floor_against(mut self, eff: Rgb, floor: f64) -> Floored {
         let background = eff.luminance();
-        for i in 1..16 {
-            self.colors[i] = floor_luminance(self.colors[i], background, floor);
+        for color in &mut self.colors[1..] {
+            *color = floor_luminance(*color, background, floor);
         }
         self.foreground = floor_luminance(self.foreground, background, floor);
         self.cursor = floor_luminance(self.cursor, background, floor);
@@ -549,8 +549,8 @@ mod tests {
             }
         );
         assert!(f.foreground.contrast(eff) >= 4.5);
-        for i in 1..16 {
-            assert!(f.colors[i].contrast(eff) >= 4.5);
+        for color in &f.colors[1..] {
+            assert!(color.contrast(eff) >= 4.5);
         }
         assert!(f.cursor.contrast(eff) >= 4.5);
     }
