@@ -1,9 +1,17 @@
 # pigment
 
-The in-house wallpaper-to-palette color engine for `theme`. One decode, one
-in-memory downsample, deterministic clustering, a 16-slot derivation, the
-blend-aware contrast floor, and string emitters. No subprocesses, no
-templating, no terminal access — applying colors anywhere is the CLI's job.
+Pigment derives terminal colors from a wallpaper. It returns a palette and
+formats it for Kitty, Alacritty or OSC. The `theme` CLI applies those colors.
+
+To print a Kitty configuration from the workspace root, pass an image path,
+opacity and target contrast ratio to the example program.
+
+```sh
+cargo run --release -p pigment --example derive -- wallpaper.jpg 0.9 4.5
+```
+
+The example blends the terminal background with the image average. For the
+same contrast adjustment as `theme`, use `Palette::floor_for_image` instead.
 
 ## Pipeline
 
@@ -11,39 +19,32 @@ templating, no terminal access — applying colors anywhere is the CLI's job.
 image file ──decode──▶ ≤128×128 block-mean grid + full-res average
            ──extract─▶ k-means++ clusters (seeded, deterministic)
            ──derive──▶ 16 ANSI slots + fg/cursor (hue-archetype mapping)
-           ──floor───▶ every text color readable on the EFFECTIVE background
+           ──floor───▶ adjust text and cursor colors for contrast
            ──emit────▶ kitty conf | alacritty TOML | OSC sequences | cache text
 ```
 
-- **decode** (`image` crate): format sniffed from the content's magic bytes
-  via `with_guessed_format` — the extension is only a fallback when the
-  magic is unrecognized (`image::open` alone dispatches on the extension;
-  the PR #8 review caught that). Decoder allocation is bounded (512 MiB
-  default) and edges are capped at 16,384 px. A single pass computes both
-  the analysis grid and the full-image average color.
-- **extract**: in-house k-means++ (splitmix64-seeded) over at most 16,384
-  samples. The seed is fixed by default, so the same bytes always produce the
-  same palette — that is what makes the gold-file tests sound and the cache
-  stable.
-- **derive**: ANSI 1-6 each chase their conventional hue among the clusters
-  (red/green/yellow/blue/magenta/cyan); a slot with no credible cluster is
-  synthesized at the archetype hue rather than duplicating a neighbour.
-  Near-monochrome art takes a luma-ramp path and always derives. Light mode
-  is structural (`ModePref`), not an afterthought.
-- **floor**: the reviewer-hardened contrast floor from `theme.sh`, ported
-  1:1 — effective background = kitty opacity blended with the wallpaper
-  average; each failing color takes the smallest binary-search mix toward
-  whichever of white/black can *achievably* reach the floor; strongest
-  endpoint when neither can. Slot 0 is never floored. One deliberate
-  difference: Rust rounds half away from zero where Python rounded half to
-  even — off-by-one on exact midpoints only (common on the blend path at
-  round opacities, immaterial to readability), invariant-tested. Flooring
-  returns the `Floored` newtype, and the terminal emitters exist only on it:
-  skipping the floor before recoloring a terminal is a type error, not a
-  silent regression.
-- **cache**: read-through, keyed on (canonical path, mtime, size, options,
-  engine version), stored in the line-oriented `pigment1` text format. A hit
-  is a file read; corrupt entries re-derive instead of erroring.
+- **Decoding** uses the image signature first, with the extension as a
+  fallback. The decoder uses the default 512 MiB allocation limit and a
+  16,384 px limit on each edge. The full-resolution image supplies the
+  average and channel bounds as well as the analysis grid.
+- **Extraction** runs k-means++ on at most 16,384 samples. The default
+  SplitMix64 seed makes the palette reproducible for the same image and
+  options.
+- **Derivation** assigns ANSI slots 1–6 to red, green, yellow, blue, magenta
+  and cyan. If a cluster is missing, Pigment synthesizes the corresponding
+  hue. Near-monochrome images use a luminance ramp. Select light or dark
+  mode explicitly with `ModePref`, or use `Auto` to choose from the image.
+- **Contrast** adjustment uses `floor_against` for a known background. For a
+  translucent terminal, `floor_for_image` includes the solid background and the image's
+  channel bounds blended at the requested opacity. If the target cannot be
+  met across that range, it returns a palette adjusted for the solid
+  background and an `achievable` flag of `false`. Both methods adjust slots
+  1–15, foreground and cursor. Slot 0 stays unchanged. Only a `Floored`
+  palette exposes the terminal emitters.
+- **Caching** with `cached_derive` stores a plain-text `pigment3` record keyed by
+  image identity, derivation options and engine version. A valid hit skips
+  image decoding. An unreadable record triggers a new derivation. Apply
+  contrast after loading the palette so changes in opacity take effect.
 
 ## Measured (Apple Silicon, release build)
 
@@ -64,75 +65,32 @@ hyperfine, real 4K photograph (JPEG), all tools uncached, 8 runs:
 | pywal ladder (`wal -n … --backend colorz --contrast 4.5`) | 1.184 s | 6.7× slower |
 | wallrust v1.0.5 (`-f`) | 16.73 s | 94× slower |
 
-Real-JPEG runs are decode-bound (the 32.7 ms → 177 ms gap is JPEG decoding);
-the cached path — what `theme list`/`preview`/repeat-`set` actually hit — is
-five orders of magnitude faster than a pywal invocation, which pays ~100 ms
-of interpreter startup before any work.
+These historical measurements describe the fixtures and machine above. A
+cache hit avoids JPEG decoding.
 
-## vs wallrust, measured
+## Outputs and attribution
 
-[prime-run/wallrust](https://github.com/prime-run/wallrust) (MIT) was the
-study reference. The comparison sticks to three axes and to what was
-measured; what pigment does not have is listed as dropped, not spun.
+`to_kitty` and `to_alacritty` return configuration text. `to_osc` returns
+terminal escape sequences. Pigment has no template engine, HTML preview
+or desktop detection. It runs without external image-processing commands.
 
-**Speed.** Same real 4K JPEG, same machine (Apple Silicon), every tool
-uncached with caches wiped between runs — hyperfine, 8 runs: pigment
-177.5 ms, the pywal ladder 1.184 s (6.7× slower), wallrust 16.73 s (94×
-slower); per-stage criterion numbers are in the table above. The gap is
-structural, not tuning: pigment spawns zero subprocesses and clusters a
-≤128×128 grid, where wallrust shells out to ImageMagick ~52 times per
-uncached run and clusters at full resolution.
-
-**Color.** Same 16-slot output shape; two behaviors neither wallrust nor
-pywal has: hue-archetype mapping so ANSI 1-6 chase their conventional hue
-instead of duplicating neighbours, and the blend-aware contrast floor —
-text held readable against the *effective* background a translucent
-terminal actually shows. Determinism is a contract here, not a lucky
-behavior: the k-means++ is seeded in-house and invariant-tested — gold-file
-tests pin the palette, independent of any external binary version. wallrust
-reproduces palettes only as an undocumented accident of the installed
-ImageMagick build (an IM upgrade can silently shift every palette; nothing
-there tests or pins it), and pywal not at all on its randomly-initialised
-colorz-class backends. One idea flows the other way and is used here with
-attribution: the fixed accent-curve ladder and the dark/light sort on
-correct WCAG relative luminance descend from wallrust, © prime-run, MIT
-license.
-
-**Security and safety.** One audited runtime dependency (`image`, exactly
-the `THEME_FORMATS` codecs) vs wallrust's 14. Content-sniffed decode bounded
-at 512 MiB allocation and 16,384 px per edge. No template engine, so no
-shell-expanded template-directed filesystem writes (wallrust's `{# output:
-… #}` directives write to arbitrary expanded paths). Subprocess-free, so no
-exit-status masking (wallrust treats a `magick` run whose stderr contains
-"warning:" as success). `unsafe_code = "deny"` enforced from the workspace
-lint table. 33 tests vs 0.
-
-**Deliberately dropped, not improved on:** wallrust's tera templating
-breadth (arbitrary user templates), HTML palette preview, and Hyprland
-detection. The CLI this engine serves needs none of them; if that changes,
-they are features to build, not gaps that were closed.
-
-**Size, told with the tests in:** 1,795 lines of Rust including all tests,
-benches, and the example harness, vs wallrust's 2,163 with zero tests.
+The fixed accent-curve ladder and dark/light sort by WCAG relative
+luminance derive from [wallrust](https://github.com/prime-run/wallrust),
+© prime-run, MIT license.
 
 ## Dependencies
 
-`image` (default features off, exactly the `THEME_FORMATS` codecs: jpeg,
-png, webp, gif, bmp, tiff) is the sole runtime dependency — decoding hostile
-image bytes is precisely where a fuzzed, widely-audited crate beats in-house
-code.
-`criterion` is dev-only. Everything else — PRNG, k-means, color math, WCAG
-contrast, FNV cache keys, emitters — is in-house (1,795 lines including all
-tests, benches, and the example harness).
+`image` decodes JPEG, PNG, WebP, GIF, BMP and TIFF. `rustix` provides
+filesystem operations for the cache. `criterion` is used for development
+benchmarks only. The workspace denies unsafe Rust.
 
 ## Invariants the tests pin
 
-- Determinism: same bytes + same `Options` ⇒ identical palette.
-- Floor: post-floor contrast ≥ target against the effective background, or
-  the target is provably unreachable from both endpoints and the strongest
-  endpoint was taken. Background slot untouched; cursor untouched (shell
-  parity).
-- Grayscale art derives a usable ramp; it never errors.
+- Identical bytes and `Options` produce the same palette.
+- Contrast adjustment preserves the background and covers the cursor.
+  When the target is unreachable on a single background, the stronger
+  of the black and white endpoints wins.
+- Grayscale art derives a usable ramp, including on flat gray images.
 - ANSI slots 1-6 are pairwise distinct on multi-color art.
-- Cache: hit ≡ miss; content/mtime change invalidates; corrupt entry
-  re-derives.
+- A cache hit matches a fresh derivation. Changes to image identity or a
+  corrupt record force a new derivation.
