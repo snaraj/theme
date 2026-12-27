@@ -7,8 +7,10 @@ money, never trade away security.
 
 ## Authority
 
-- **The owner alone merges.** Agents never push main, never force-push,
-  never delete remote refs.
+- **Agents merge reviewed PRs.** An agent working for the owner merges once
+  an independent APPROVE receipt covers the exact head and CI on it is green.
+  Never merge without both. Agents never push main, never force-push, never
+  delete remote refs.
 - Agents flip a PR to Ready only after an exact-head APPROVE receipt with
   green CI (ready-flip delegation, 2026-09-01 — own PRs included).
 - Reviewers post **only** through the `snaraj-agent-reviews[bot]` App token;
