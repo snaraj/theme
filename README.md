@@ -1,12 +1,23 @@
+<div align="center">
+
 # theme
 
-Pick a wallpaper and use its colors in your terminal. Browse a folder,
-preview the image and its 16-color palette, then apply both or change
-just the desktop. Works on macOS and Linux.
+Preview a wallpaper and match your terminal to its colors on macOS or Linux.
+
+**[Get theme](#get-theme)** · [First preview](#first-preview) · [Terminals](#terminals) · [System support](#supported-operating-systems) · [Performance](#build-and-test)
 
 ![Kitty showing wallpaper previews, search results and the matching terminal colors](docs/showcase.png)
 
-## Install
+*The preview shows an older release. For a web image, use [`theme set <link>`](#network) in place of `theme url`.*
+
+</div>
+
+Search your images by color, size or name. Preview the 16-color palette,
+then apply it with the wallpaper or change just the desktop.
+
+<a id="install"></a>
+
+## Get theme
 
 On macOS or Linux with Homebrew 6, trust the formula and install it.
 
@@ -22,7 +33,9 @@ For Debian or Ubuntu, download the matching `.deb` from
 For Fedora or RHEL, use `sudo dnf install ./theme-*.rpm` with the matching RPM.
 Check the [platform table](#supported-operating-systems) for other options.
 
-## Use
+<a id="use"></a>
+
+## First preview
 
 Point `theme` at a folder of images you already have. Replace the example
 directory with yours. The default library is `~/.config/wallpapers`.
