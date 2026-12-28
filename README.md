@@ -6,9 +6,9 @@ Preview a wallpaper and match your terminal to its colors on macOS or Linux.
 
 **[Get theme](#get-theme)** · [First preview](#first-preview) · [Terminals](#terminals) · [System support](#supported-operating-systems) · [Performance](#build-and-test)
 
-![Kitty showing wallpaper previews, search results and the matching terminal colors](docs/showcase.png)
+![Blue Hour wallpaper and the sixteen terminal colors printed by theme preview](docs/showcase.png)
 
-*The preview shows an older release. For a web image, use [`theme set <link>`](#network) in place of `theme url`.*
+*Sample wallpaper beside the [rendered CLI output](docs/showcase.cjs).*
 
 </div>
 
